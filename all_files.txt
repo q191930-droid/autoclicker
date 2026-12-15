@@ -1,0 +1,452 @@
+@@FILE:settings.gradle
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories { google(); mavenCentral() }
+}
+rootProject.name = "AutoClicker"
+include ':app'
+@@FILE:build.gradle
+plugins {
+    id 'com.android.application' version '8.2.2' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+}
+@@FILE:gradle.properties
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+@@FILE:app/build.gradle
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+android {
+    namespace 'com.example.autoclicker'
+    compileSdk 34
+    defaultConfig {
+        applicationId "com.example.autoclicker"
+        minSdk 30
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+    buildTypes { release { minifyEnabled false } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+dependencies { implementation 'androidx.appcompat:appcompat:1.6.1' }
+@@FILE:app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <application
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".AutoClickService"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config" />
+        </service>
+    </application>
+</manifest>
+@@FILE:app/src/main/res/xml/accessibility_config.xml
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true"
+    android:notificationTimeout="100" />
+@@FILE:app/src/main/res/values/strings.xml
+<resources>
+    <string name="app_name">自动点击器</string>
+</resources>
+@@FILE:app/src/main/res/layout/activity_main.xml
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="24dp"
+    android:gravity="center">
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="1. 开启无障碍权限\n2. 开启悬浮窗权限\n3. 切到游戏，点悬浮条「开始」"
+        android:textSize="16sp"
+        android:lineSpacingExtra="6dp" />
+    <Button
+        android:id="@+id/btnStart"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:text="检查/授予权限" />
+</LinearLayout>
+@@FILE:app/src/main/java/com/example/autoclicker/MainActivity.kt
+package com.example.autoclicker
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Button
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+
+class MainActivity : AppCompatActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        findViewById<Button>(R.id.btnStart).setOnClickListener {
+            if (AutoClickService.instance == null) {
+                Toast.makeText(this, "请先开启无障碍权限", Toast.LENGTH_SHORT).show()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                return@setOnClickListener
+            }
+            if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "请允许悬浮窗权限", Toast.LENGTH_SHORT).show()
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                return@setOnClickListener
+            }
+            Toast.makeText(this, "权限已就绪，切到游戏后点悬浮条「开始」", Toast.LENGTH_LONG).show()
+        }
+    }
+}
+@@FILE:app/src/main/java/com/example/autoclicker/AutoClickService.kt
+package com.example.autoclicker
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityService.ScreenshotResult
+import android.view.accessibility.AccessibilityService.TakeScreenshotCallback
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+
+class AutoClickService : AccessibilityService() {
+
+    companion object {
+        var instance: AutoClickService? = null
+            private set
+    }
+
+    object Config {
+        const val SEARCH_X = 0.855f
+        const val SEARCH_Y = 0.885f
+        const val BACK_X = 0.955f
+        const val BACK_Y = 0.05f
+        const val CONFIRM_X = 0.56f
+        const val CONFIRM_Y = 0.73f
+        const val GRID_X0 = 0.08f
+        const val GRID_X1 = 0.94f
+        const val GRID_Y0 = 0.16f
+        const val GRID_Y1 = 0.73f
+        const val GRID_COLS = 10
+        const val GRID_ROWS = 2
+        const val BRIGHT_THRESHOLD = 110.0
+        const val YELLOW_R_MIN = 180
+        const val YELLOW_G_MIN = 130
+        const val YELLOW_B_MAX = 110
+        const val YELLOW_RB_DIFF = 80
+        const val LOOP_INTERVAL_MS = 700L
+        const val SCREENSHOT_RETRY = 3
+    }
+
+    private enum class State { IDLE, CLICK_SEARCH, SCAN_RESULT, CLICK_BUY, CLICK_CONFIRM, CLICK_BACK }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var running = false
+    private var state = State.IDLE
+    private var windowManager: WindowManager? = null
+    private var floatingView: View? = null
+    private var toggleBtn: Button? = null
+
+    private val loopTask = object : Runnable {
+        override fun run() {
+            if (!running) return
+            doStep()
+            handler.postDelayed(this, Config.LOOP_INTERVAL_MS)
+        }
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        showFloatingWindow()
+        Toast.makeText(this, "悬浮控制条已显示", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        super.onDestroy()
+        stopLoop()
+        hideFloatingWindow()
+        instance = null
+    }
+
+    private fun startLoop() {
+        if (running) return
+        running = true
+        state = State.CLICK_SEARCH
+        handler.post(loopTask)
+    }
+
+    private fun stopLoop() {
+        running = false
+        state = State.IDLE
+        handler.removeCallbacks(loopTask)
+    }
+
+    private fun doStep() {
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        when (state) {
+            State.CLICK_SEARCH -> {
+                clickAt(w * Config.SEARCH_X, h * Config.SEARCH_Y)
+                state = State.SCAN_RESULT
+            }
+            State.SCAN_RESULT -> {
+                captureScreenWithRetry { bmp ->
+                    if (!running || bmp == null) return@captureScreenWithRetry
+                    val cell = findBrightCell(bmp)
+                    bmp.recycle()
+                    if (cell != null) {
+                        clickAt(cell.x.toFloat(), cell.y.toFloat())
+                        state = State.CLICK_BUY
+                    } else {
+                        clickAt(w * Config.BACK_X, h * Config.BACK_Y)
+                        state = State.CLICK_SEARCH
+                    }
+                }
+            }
+            State.CLICK_BUY -> {
+                captureScreenWithRetry { bmp ->
+                    if (!running || bmp == null) return@captureScreenWithRetry
+                    val btn = findYellowButton(bmp)
+                    bmp.recycle()
+                    if (btn != null) {
+                        clickAt(btn.x.toFloat(), btn.y.toFloat())
+                        state = State.CLICK_CONFIRM
+                    }
+                }
+            }
+            State.CLICK_CONFIRM -> {
+                clickAt(w * Config.CONFIRM_X, h * Config.CONFIRM_Y)
+                state = State.CLICK_BACK
+            }
+            State.CLICK_BACK -> {
+                clickAt(w * Config.BACK_X, h * Config.BACK_Y)
+                state = State.CLICK_SEARCH
+            }
+            State.IDLE -> {}
+        }
+    }
+
+    private fun captureScreenWithRetry(onResult: (Bitmap?) -> Unit) {
+        captureOnce(Config.SCREENSHOT_RETRY, onResult)
+    }
+
+    private fun captureOnce(retriesLeft: Int, onResult: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(null); return }
+        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+            override fun onSuccess(result: ScreenshotResult) {
+                val bmp = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                    ?.copy(Bitmap.Config.ARGB_8888, false)
+                result.hardwareBuffer.close()
+                onResult(bmp)
+            }
+            override fun onFailure(errorCode: Int) {
+                if (retriesLeft > 0) handler.postDelayed({ captureOnce(retriesLeft - 1, onResult) }, 100)
+                else onResult(null)
+            }
+        })
+    }
+
+    private fun findBrightCell(bmp: Bitmap): Point? {
+        val w = bmp.width; val h = bmp.height
+        val x0 = (w * Config.GRID_X0).toInt(); val x1 = (w * Config.GRID_X1).toInt()
+        val y0 = (h * Config.GRID_Y0).toInt(); val y1 = (h * Config.GRID_Y1).toInt()
+        var best: Point? = null; var bestLum = 0.0
+        for (r in 0 until Config.GRID_ROWS) {
+            for (c in 0 until Config.GRID_COLS) {
+                val cx0 = x0 + (x1 - x0) * c / Config.GRID_COLS
+                val cx1 = x0 + (x1 - x0) * (c + 1) / Config.GRID_COLS
+                val cy0 = y0 + (y1 - y0) * r / Config.GRID_ROWS
+                val cy1 = y0 + (y1 - y0) * (r + 1) / Config.GRID_ROWS
+                val sx0 = cx0 + (cx1 - cx0) / 3; val sx1 = cx1 - (cx1 - cx0) / 3
+                val sy0 = cy0 + (cy1 - cy0) / 3; val sy1 = cy1 - (cy1 - cy0) / 3
+                val lum = avgLuminance(bmp, sx0, sy0, sx1, sy1)
+                if (lum > bestLum) { bestLum = lum; best = Point((cx0 + cx1) / 2, (cy0 + cy1) / 2) }
+            }
+        }
+        return if (bestLum >= Config.BRIGHT_THRESHOLD) best else null
+    }
+
+    private fun avgLuminance(bmp: Bitmap, x0: Int, y0: Int, x1: Int, y1: Int): Double {
+        var sum = 0.0; var count = 0; val step = 4
+        var y = y0
+        while (y < y1 && y < bmp.height) {
+            var x = x0
+            while (x < x1 && x < bmp.width) {
+                val p = bmp.getPixel(x, y)
+                sum += 0.299 * ((p shr 16) and 0xFF) + 0.587 * ((p shr 8) and 0xFF) + 0.114 * (p and 0xFF)
+                count++; x += step
+            }
+            y += step
+        }
+        return if (count == 0) 0.0 else sum / count
+    }
+
+    private fun findYellowButton(bmp: Bitmap): Point? {
+        val w = bmp.width; val h = bmp.height
+        var sumX = 0L; var sumY = 0L; var count = 0; val step = 4
+        var y = (h * 0.2f).toInt()
+        while (y < h * 0.85f) {
+            var x = (w * 0.1f).toInt()
+            while (x < w * 0.9f) {
+                val p = bmp.getPixel(x, y)
+                val r = (p shr 16) and 0xFF; val g = (p shr 8) and 0xFF; val b = p and 0xFF
+                if (r >= Config.YELLOW_R_MIN && g >= Config.YELLOW_G_MIN && b <= Config.YELLOW_B_MAX && (r - b) >= Config.YELLOW_RB_DIFF) {
+                    sumX += x; sumY += y; count++
+                }
+                x += step
+            }
+            y += step
+        }
+        if (count < 30) return null
+        return Point((sumX / count).toInt(), (sumY / count).toInt())
+    }
+
+    private fun clickAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    private fun showFloatingWindow() {
+        if (floatingView != null) return
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(0xCC222222.toInt())
+            setPadding(24, 16, 24, 16)
+        }
+        toggleBtn = Button(this).apply {
+            text = "开始"; textSize = 12f
+            setOnClickListener {
+                if (!running) { startLoop(); text = "停止" } else { stopLoop(); text = "开始" }
+            }
+        }
+        container.addView(toggleBtn)
+        floatingView = container
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = 40; y = 200 }
+
+        container.setOnTouchListener(object : View.OnTouchListener {
+            private var initialX = 0; private var initialY = 0
+            private var touchX = 0f; private var touchY = 0f
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialX = params.x; initialY = params.y
+                        touchX = event.rawX; touchY = event.rawY
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        params.x = initialX + (event.rawX - touchX).toInt()
+                        params.y = initialY + (event.rawY - touchY).toInt()
+                        windowManager?.updateViewLayout(floatingView, params)
+                    }
+                }
+                return false
+            }
+        })
+        windowManager?.addView(floatingView, params)
+    }
+
+    private fun hideFloatingWindow() {
+        floatingView?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
+        floatingView = null; toggleBtn = null
+    }
+}
+@@FILE:.github/workflows/build.yml
+name: Build APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+      - name: Unpack project files
+        run: |
+          python3 - <<'PY'
+          import os, re
+          text = open('all_files.txt', encoding='utf-8').read()
+          parts = re.split(r'^@@FILE:(.+)$', text, flags=re.M)
+          for i in range(1, len(parts), 2):
+              path = parts[i].strip()
+              content = parts[i+1].lstrip('\n')
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              open(path, 'w', encoding='utf-8').write(content)
+          PY
+      - name: Build Debug APK
+        run: gradle assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: autoclicker-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
